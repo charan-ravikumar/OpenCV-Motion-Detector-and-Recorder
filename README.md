@@ -1,158 +1,71 @@
-# 📹 OpenCV Motion Detector & Recorder
+# OpenCV motion detector and recorder
 
-[![Python Version](https://img.shields.io/badge/python-3.8%2B-blue.svg)](https://www.python.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![OpenCV](https://img.shields.io/badge/OpenCV-4.5%2B-green.svg)](https://opencv.org/)
+[![CI](https://github.com/charan-ravikumar/OpenCV-Motion-Detector-and-Recorder/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/charan-ravikumar/OpenCV-Motion-Detector-and-Recorder/actions/workflows/ci.yml)
 
-A highly efficient, modular, and professional Python utility that utilizes computer vision to detect motion from camera feeds or video streams and automatically record high-quality security clips of any movement events.
+Watches a webcam or a video file and saves a clip for each period of movement, with the moving regions outlined. It started as a sleep-movement monitor.
 
-Designed for home security, pet monitoring, or sleep motion tracking, this tool operates a robust state machine that eliminates noise, aggregates movement areas, and handles automatic recording start/cooldown periods seamlessly.
+It uses classical computer vision (background subtraction), so it runs on a CPU without a model. It cannot tell what moved.
 
----
-
-## ✨ Features
-
-- **🧠 Background Subtraction (MOG2):** Leverages OpenCV's Gaussian Mixture-based Background/Foreground Segmentation algorithm to isolate moving objects from static scenes.
-- **🧹 Morphological Noise Filtering:** Filters out high-frequency noise (such as lighting shifts or camera jitter) using structuring erosion and dilation passes.
-- **⏱️ Smart Recording & Cooldown Cooldown:** Automatically names, formats, and saves recordings when significant motion triggers, and waits for a customizable inactivity timeout before closing clips.
-- **🎛️ Fully Configurable CLI:** Fine-tune motion detection thresholds, device source, timeouts, and preview modes directly from the terminal.
-- **👤 Headless Mode support:** Run without a GUI preview window (`--no-preview`) — perfect for deployment on headless Linux servers, Raspberry Pis, or background services.
-- **🧩 Reusable API:** Package architecture enables import as a standard library in other Python applications.
-
----
-
-## 🛠️ Installation
-
-### 1. Prerequisites
-Ensure you have Python 3.8+ installed on your system.
-
-### 2. Clone the Repository
-```bash
-git clone https://github.com/charan-ravikumar/Motion-Detection.git
-cd Motion-Detection
-```
-
-### 3. Setup Virtual Environment (Recommended)
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-```
-
-### 4. Install Dependencies
-Install dependencies directly:
-```bash
-pip install -r requirements.txt
-```
-
-Alternatively, install the package locally in editable developer mode:
-```bash
-pip install -e .
-```
-
----
-
-## 🚀 Usage Guide
-
-### Command Line Interface
-
-You can run the script via `main.py` or the globally registered command `motion-detector` (if installed via pip).
+## Run it
 
 ```bash
-python main.py [OPTIONS]
+git clone https://github.com/charan-ravikumar/OpenCV-Motion-Detector-and-Recorder.git
+cd OpenCV-Motion-Detector-and-Recorder
+python3 -m venv .venv && source .venv/bin/activate
+pip install .
+
+motion-detector                                        # the first webcam, with a preview window (Q quits)
+motion-detector -c night.mp4 --no-preview -o clips     # a video file, no window
 ```
 
-#### CLI Options:
-| Flag | Long Option | Type | Default | Description |
-|---|---|---|---|---|
-| `-c` | `--camera` | `str`/`int` | `0` | Camera index (e.g. `0`, `1`) or path to a local video file. |
-| `-t` | `--threshold` | `int` | `10000` | Minimum contour pixel area to trigger motion detection. |
-| `-i` | `--timeout` | `float` | `5.0` | Inactivity cooldown window (seconds) before stopping recording. |
-| `-o` | `--output` | `str` | `recordings` | Directory where recorded video segments will be saved. |
-| | `--no-preview` | `flag` | `False` | Run in headless mode without showing the GUI window. |
+| Option | Default | Meaning |
+|---|---|---|
+| `-c`, `--camera` | `0` | camera index or path to a video file |
+| `-t`, `--threshold` | `10000` | smallest moving region that counts, in pixels |
+| `-i`, `--timeout` | `5.0` | seconds without motion before a clip ends |
+| `-o`, `--output` | `recordings` | folder for the clips |
+| `--no-preview` | off | run without a window, for servers |
 
----
-
-### Command Examples
-
-#### 1. Standard Run (Default settings, opening webcam)
-```bash
-python main.py
-```
-
-#### 2. Sensitivity Tuning (Detect smaller motions)
-Lowering the threshold value makes detection more sensitive:
-```bash
-python main.py --threshold 5000 --timeout 3.0
-```
-
-#### 3. Run on a Video File (Testing or Post-processing)
-Instead of a webcam stream, process a local pre-recorded video:
-```bash
-python main.py --camera /path/to/test_video.mp4
-```
-
-#### 4. Headless Server Mode
-Record silently in the background:
-```bash
-python main.py --no-preview --output /var/security/recordings
-```
-
----
-
-## 📦 Python API Usage
-
-You can easily integrate the `MotionDetector` into your own custom scripts or applications:
+From Python:
 
 ```python
 from motion_detector import MotionDetector
 
-# Initialize the detector
-detector = MotionDetector(
-    camera_src=0,
-    contour_threshold=8000,
-    inactivity_timeout=4.5,
-    output_dir="my_recordings",
-    show_preview=True
-)
-
-# Start the detection loop
-detector.run()
+MotionDetector(camera_src="night.mp4", contour_threshold=8000, show_preview=False).run()
 ```
 
----
+## How it works
 
-## 📂 Output File Structure
-
-Recorded violation clips are saved using standard naming convention:
-```text
-recordings/
-└── Violation_YYYY-MM-DD_HH-MM-SS.mp4
-```
-Each recording captures:
-- The full duration of the motion event.
-- Visual overlays highlighting bounding boxes of active motion contours.
-- Live timestamp headers for reference.
-
----
-
-## 🏗️ Technical Details
-
-1. **Grayscale conversion & Gaussian MOG2 Subtraction:** Captures difference profiles between frames and a moving average background.
-2. **Morphological Ellipse Erosion/Dilation:** Eliminates tiny dust/artifact noise and merges adjacent motion shapes.
-3. **State Machine:**
 ```mermaid
 stateDiagram-v2
-    [*] --> Idle: Initialize Capture
-    Idle --> Recording: Max Contour Area > Threshold
-    Recording --> Recording: Motion continues / Updates Timestamp
-    Recording --> Cooldown: Max Area < Threshold
-    Cooldown --> Recording: Motion detected again
-    Cooldown --> SaveFile: Inactivity Timeout reached (> 5s)
-    SaveFile --> Idle: Video file released
+    [*] --> Idle
+    Idle --> Recording: region above the threshold
+    Recording --> Recording: more motion resets the timeout
+    Recording --> Idle: no motion for the whole timeout, clip saved
 ```
 
----
+Each frame is compared with a learned background (OpenCV's MOG2). Erosion and dilation remove specks, and the remaining regions are measured.
 
-## 📄 License
+Three details that are easy to get wrong, each covered by a test:
 
-This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+- **Time in a file is not time on the clock.** A file is read faster than it plays, so the timeout counts video seconds. With the wall clock, two events ten seconds apart became one clip.
+- **The first frames look like motion.** The background model is empty at first and marks the whole picture. A short warm-up avoids a false clip at every start.
+- **Clips keep the source's frame rate,** so they play at the right speed.
+
+## Tests
+
+```bash
+pip install pytest && pytest -q     # synthetic videos with known motion; no camera needed
+```
+
+## Limitations
+
+- Sudden lighting changes count as motion.
+- The threshold is in pixels, so it depends on the resolution and the distance to the camera.
+- Moving shadows can be included in a region.
+
+`Sleep Motion Detection.ipynb` is the original notebook.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
