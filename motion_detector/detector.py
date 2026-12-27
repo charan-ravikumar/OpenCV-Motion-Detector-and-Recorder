@@ -1,35 +1,36 @@
-import os
-import datetime
-import time
-import logging
-import cv2
-import numpy as np
+"""Motion detection by background subtraction, with a recording for each period of movement."""
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    datefmt="%Y-%m-%d %H:%M:%S"
-)
+import datetime
+import logging
+import os
+import time
+
+import cv2
+
 logger = logging.getLogger("MotionDetector")
+
+WARMUP_FRAMES = 5  # the background model knows nothing at first and calls the whole picture foreground
+DEFAULT_FPS = 20.0  # used when the source does not report its frame rate (some webcams)
+
 
 class MotionDetector:
     """
-    A professional, object-oriented Motion Detector using OpenCV.
-    Detects movement using background subtraction, draws bounding boxes,
-    and automatically records video clips when movement is detected.
+    Watches a camera or a video file and records a clip while something moves.
+
+    A clip starts when a moving region is larger than ``contour_threshold`` pixels and ends after ``inactivity_timeout``
+    seconds without such a region. For a video file the seconds are those of the video, not of the clock on the wall:
+    a file is read faster (or slower) than it plays.
     """
+
     def __init__(
         self,
         camera_src=0,
         contour_threshold=10000,
         inactivity_timeout=5.0,
         output_dir="recordings",
-        show_preview=True
+        show_preview=True,
     ):
         """
-        Initialize the motion detector.
-
         :param camera_src: ID (int) of the webcam, or path (str) to a video file.
         :param contour_threshold: Minimum area (pixels) of a contour to trigger motion detection.
         :param inactivity_timeout: Duration (seconds) of no motion before stopping a recording.
@@ -42,157 +43,108 @@ class MotionDetector:
         self.output_dir = output_dir
         self.show_preview = show_preview
 
-        # Motion and recording state variables
+        self.is_file = isinstance(camera_src, str) and "://" not in camera_src
+        self.fps = DEFAULT_FPS
         self.is_recording = False
         self.writer = None
         self.last_motion_time = None
         self.cap = None
-
-        # OpenCV Background Subtractor
+        self.frames_seen = 0
         self.mog = cv2.createBackgroundSubtractorMOG2()
+        self.kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+
+    # ---- recording ------------------------------------------------------------------------------
+
+    def _clip_path(self):
+        """A free file name: two clips can start within the same second when a file is processed."""
+        base = os.path.join(self.output_dir, datetime.datetime.now().strftime("Motion_%Y-%m-%d_%H-%M-%S"))
+        path, n = f"{base}.mp4", 1
+        while os.path.exists(path):
+            n += 1
+            path = f"{base}_{n}.mp4"
+        return path
 
     def start_recording(self, frame_width, frame_height):
-        """Initialize the video writer and start recording."""
-        if not os.path.exists(self.output_dir):
-            os.makedirs(self.output_dir)
-            logger.info(f"Created recordings directory: {self.output_dir}")
-
-        now = datetime.datetime.now()
-        timestamp = now.strftime("%Y-%m-%d_%H-%M-%S")
-        video_filename = f"Violation_{timestamp}.mp4"
-        video_path = os.path.join(self.output_dir, video_filename)
-
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        self.writer = cv2.VideoWriter(
-            video_path,
-            fourcc,
-            20.0, # FPS
-            (frame_width, frame_height)
-        )
+        """Open the video writer and start recording."""
+        os.makedirs(self.output_dir, exist_ok=True)
+        path = self._clip_path()
+        writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps, (frame_width, frame_height))
+        if not writer.isOpened():
+            raise RuntimeError(f"Cannot write a video to {path}")
+        self.writer = writer
         self.is_recording = True
-        logger.info(f"🔴 Motion detected! Started recording: {video_path}")
+        logger.info("Motion detected. Recording to %s", path)
 
     def stop_recording(self):
-        """Stop the video writer and save the recording."""
+        """Close the video writer and keep the clip."""
         if self.writer is not None:
             self.writer.release()
             self.writer = None
         self.is_recording = False
-        logger.info("🟢 Motion stopped. Recording saved and released.")
+        logger.info("Motion stopped. Recording saved.")
+
+    # ---- detection ------------------------------------------------------------------------------
+
+    def find_motion(self, frame):
+        """Bounding boxes ``(x, y, w, h)`` of the moving regions larger than the threshold."""
+        mask = self.mog.apply(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        mask = cv2.dilate(cv2.erode(mask, self.kernel), self.kernel)  # removes specks, then restores the size
+        self.frames_seen += 1
+        if self.frames_seen <= WARMUP_FRAMES:
+            return []
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        return [cv2.boundingRect(c) for c in contours if cv2.contourArea(c) > self.contour_threshold]
+
+    def handle_frame(self, frame, now):
+        """Detect, annotate and record one frame. ``now`` is its time in seconds. Returns the annotated frame."""
+        height, width = frame.shape[:2]
+        boxes = self.find_motion(frame)
+        annotated = frame.copy()
+        label = f"{now:.1f}s" if self.is_file else datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        cv2.putText(annotated, label, (10, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2, cv2.LINE_AA)
+        for x, y, w, h in boxes:
+            cv2.rectangle(annotated, (x, y), (x + w, y + h), (0, 0, 255), 2)
+
+        if boxes:
+            self.last_motion_time = now
+            if not self.is_recording:
+                self.start_recording(width, height)
+        if self.is_recording:
+            self.writer.write(annotated)
+            if now - self.last_motion_time >= self.inactivity_timeout:
+                self.stop_recording()
+        return annotated
 
     def run(self):
-        """Run the main motion detection loop."""
-        logger.info(f"Starting Motion Detector (Camera source: {self.camera_src})")
-        logger.info(f"Settings - Threshold: {self.contour_threshold}px, Inactivity Timeout: {self.inactivity_timeout}s")
-
+        """Process the source until it ends, Ctrl+C, or Q in the preview window."""
         self.cap = cv2.VideoCapture(self.camera_src)
-
         if not self.cap.isOpened():
-            logger.error(f"Failed to open video source: {self.camera_src}")
-            return
+            raise RuntimeError(f"Failed to open video source: {self.camera_src}")
+        reported = self.cap.get(cv2.CAP_PROP_FPS)
+        self.fps = reported if 1.0 <= reported <= 240.0 else DEFAULT_FPS
+        logger.info("Watching %s (threshold %s px, timeout %s s, %.1f fps)", self.camera_src, self.contour_threshold,
+                    self.inactivity_timeout, self.fps)
+        if not self.is_file:
+            time.sleep(1.0)  # let the camera adjust its exposure
 
-        # Give camera some time to warm up
-        time.sleep(1.0)
-
-        font = cv2.FONT_HERSHEY_SIMPLEX
-
+        frames = 0
         try:
             while True:
-                ret, frame = self.cap.read()
-                if not ret:
-                    logger.warning("Failed to grab frame or end of video stream.")
+                ok, frame = self.cap.read()
+                if not ok:
+                    logger.info("End of the stream.")
                     break
-
-                # Store shape for video writer
-                frame_height, frame_width, _ = frame.shape
-
-                # Get current date and time
-                now = datetime.datetime.now()
-                timestamp_str = now.strftime("%Y-%m-%d %H:%M:%S")
-
-                # Process frame for background subtraction
-                gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-                fgmask = self.mog.apply(gray)
-
-                # Perform morphological operations to filter out noise
-                kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-                fgmask = cv2.erode(fgmask, kernel, iterations=1)
-                fgmask = cv2.dilate(fgmask, kernel, iterations=1)
-
-                # Find contours in the foreground mask
-                contours, _ = cv2.findContours(
-                    fgmask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
-                )
-
-                # Determine if motion is active in the current frame
-                motion_detected_in_frame = False
-                max_contour_area = 0
-
-                # We copy the frame for drawing so we don't accidentally corrupt original if needed,
-                # though modifying in-place is fine. We will annotate in-place as in original code.
-                annotated_frame = frame.copy()
-
-                # Add timestamp overlay to the frame
-                cv2.putText(
-                    annotated_frame,
-                    timestamp_str,
-                    (10, 30),
-                    font,
-                    0.8,
-                    (255, 255, 255),
-                    2,
-                    cv2.LINE_AA
-                )
-
-                for contour in contours:
-                    area = cv2.contourArea(contour)
-                    if area > max_contour_area:
-                        max_contour_area = area
-
-                    if area > self.contour_threshold:
-                        motion_detected_in_frame = True
-                        # Draw bounding box around significant motion contours
-                        x, y, w, h = cv2.boundingRect(contour)
-                        cv2.rectangle(annotated_frame, (x, y), (x+w, y+h), (0, 0, 255), 2)
-
-                current_time = time.time()
-
-                # State Machine logic
-                if motion_detected_in_frame:
-                    self.last_motion_time = current_time
-                    if not self.is_recording:
-                        self.start_recording(frame_width, frame_height)
-
-                # If recording, write the annotated frame
-                if self.is_recording:
-                    self.writer.write(annotated_frame)
-
-                    # Check for inactivity timeout
-                    if not motion_detected_in_frame:
-                        time_since_last_motion = current_time - self.last_motion_time
-                        if time_since_last_motion >= self.inactivity_timeout:
-                            self.stop_recording()
-
-                # Display preview window
+                annotated = self.handle_frame(frame, frames / self.fps if self.is_file else time.monotonic())
+                frames += 1
                 if self.show_preview:
-                    cv2.imshow('Motion Detection (Press Q to Quit)', annotated_frame)
-                    # Break loop if 'q' is pressed
-                    if cv2.waitKey(1) & 0xFF == ord('q'):
-                        logger.info("Quit command received.")
+                    cv2.imshow("Motion Detection (Press Q to Quit)", annotated)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
                         break
-
         except KeyboardInterrupt:
-            logger.info("Keyboard interrupt received. Exiting...")
+            logger.info("Interrupted.")
         finally:
-            # Clean up and release all resources
             if self.is_recording:
                 self.stop_recording()
-            if self.cap is not None:
-                self.cap.release()
-            cv2.destroyAllWindows()
-            logger.info("Resources released. Motion detector stopped.")
-
-if __name__ == "__main__":
-    # Test execution
-    detector = MotionDetector(show_preview=True)
-    detector.run()
+            self.cap.release()
+            if self.show_preview:  # headless builds of OpenCV have no window functions at all
+                cv2.destroyAllWindows()

@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "motion-detector"
 version = "0.1.0"
-description = "A professional, modular Python motion detection and auto-recording utility using OpenCV."
+description = "Records a video clip whenever something moves in a camera feed or a video file."
 readme = "README.md"
 requires-python = ">=3.8"
 license = { text = "MIT" }
@@ -24,4 +24,17 @@ dependencies = [
 ]
 
 [project.scripts]
-motion-detector = "main:main"
+motion-detector = "motion_detector.cli:main"
+
+[tool.setuptools]
+packages = ["motion_detector"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+
+[tool.ruff.lint]
+select = ["E", "F"]
